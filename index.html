@@ -293,7 +293,9 @@ function renderShadow(){
     svg+=`<line x1="${C}" y1="${C}" x2="${(C+len*Math.sin(a)).toFixed(1)}" y2="${(C-len*Math.cos(a)).toFixed(1)}" stroke="var(--overcast)" stroke-width="2"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="var(--sun)" stroke="var(--panel)" stroke-width="1.5"/>${showLabel?`<text x="${(x+(x>C?-7:7)).toFixed(1)}" y="${(y-7).toFixed(1)}" font-size="9.5" text-anchor="${x>C?"end":"start"}" fill="var(--fg)" paint-order="stroke" stroke="var(--panel)" stroke-width="3">${r.time}</text>`:""}`;});
   svg+=`<circle cx="${C}" cy="${C}" r="2.5" fill="var(--fg)"/></svg>`;
   const camOpts=`<option value=""${cam==null?" selected":""}>未設定</option>`+DIR16.map((n,i)=>`<option value="${i*22.5}"${cam===i*22.5?" selected":""}>${n}</option>`).join("");
-  const sc=(time)=>`https://www.suncalc.org/#/${loc.lat},${loc.lon},17/${day.replace(/-/g,".")}/${time}/${H}/3`;
+  /* ShadeMap: @緯度,経度,ズームz,日時(ミリ秒)t,0b,0p,0m,q(ピン名のbase64)!緯度!経度 */
+  const pin=btoa(`${loc.lat}, ${loc.lon}`);
+  const sc=(time)=>`https://shademap.app/@${loc.lat},${loc.lon},16z,${jstMs(day,time)}t,0b,0p,0m,q${pin}!${loc.lat}!${loc.lon}`;
   const body=rows.map(({t,time,p})=>{const up=p.alt>0.5;const lt=up?lightOf(p.az,cam):null;
     const len=up?(H/Math.tan(p.alt*Math.PI/180)):null;
     return `<tr class="${up?"":"night"}"><td class="l">${time}</td><td class="l">${t.dir==="上り"?"↑":"↓"}${esc(t.no)}</td>`+
@@ -308,7 +310,7 @@ function renderShadow(){
       <label>物の高さ <select id="sh-h">${[1,2,4,8].map(h=>`<option value="${h}"${h===H?" selected":""}>${h}m</option>`).join("")}</select></label></div>
     <div class="sh-grid"><div>${svg}</div>
       <div><div class="strip-scroll"><table><tr><th class="l">${esc(st||"")}</th><th class="l">列車</th><th>太陽高度</th><th>太陽の方位</th><th>影の向き</th><th>影の長さ</th><th class="l">光線</th><th>確認</th></tr>${body||`<tr><td class="l" colspan="8">対象の列車がありません</td></tr>`}</table></div>
-      <p class="note">影の長さは高さ${H}mの物（${H===1?"人の腰くらい":H===4?"車両の屋根くらい":H===8?"架線柱くらい":"塀くらい"}）が平らな地面に落とす長さです。光線は「カメラの向き」を選ぶと出ます（カメラが向いている方角）。「地図」でSunCalcを開くと、地図上で影の向きを確認できます。地点の座標は ${loc.lat}, ${loc.lon}（${esc(loc.note||"")}）です。撮影地に合わせるには config.json の緯度経度を変えてください。</p></div></div>`;
+      <p class="note">影の長さは高さ${H}mの物（${H===1?"人の腰くらい":H===4?"車両の屋根くらい":H===8?"架線柱くらい":"塀くらい"}）が平らな地面に落とす長さです。光線は「カメラの向き」を選ぶと出ます（カメラが向いている方角）。「地図」でShadeMapを開くと、建物や地形の影も含めて地図上で確認できます。地点の座標は ${loc.lat}, ${loc.lon}（${esc(loc.note||"")}）です。撮影地に合わせるには config.json の緯度経度を変えてください。</p></div></div>`;
   host.querySelector("#sh-day").addEventListener("change",e=>{set("sh-day",e.target.value);renderShadow();});
   host.querySelector("#sh-loc").addEventListener("change",e=>{set("sh-loc",e.target.value);renderShadow();});
   host.querySelector("#sh-cam").addEventListener("change",e=>{set("sh-cam-"+loc.id,e.target.value);renderShadow();});
