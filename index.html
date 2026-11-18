@@ -200,13 +200,16 @@ async function fetchAll(cfg){
   const url="https://api.open-meteo.com/v1/forecast?"+q;
   let last="";
   for(const wait of [0,2000,5000,10000]){
-    if(wait){setMeta(`予報サーバーが混雑中。${wait/1000}秒後に再試行します…`);await sleep(wait);}
-    try{const r=await fetch(url);
+    if(wait){setMeta(`予報サーバーが${last==="タイムアウト"?"応答しません":"混雑中"}。${wait/1000}秒後に再試行します…`);await sleep(wait);}
+    /* 応答が来ないまま止まらないよう、10秒で打ち切って再試行する */
+    const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),10000);
+    try{const r=await fetch(url,{signal:ac.signal});
       if(r.ok){const j=await r.json();const arr=Array.isArray(j)?j:[j];
         try{localStorage.setItem("wx-cache",JSON.stringify({at:Date.now(),key:url,data:arr}));}catch(e){}
         return {data:arr,stale:null};}
       last=String(r.status);if(r.status<429||(r.status>429&&r.status<500))break;
-    }catch(e){last="通信エラー";}
+    }catch(e){last=e.name==="AbortError"?"タイムアウト":"通信エラー";}
+    finally{clearTimeout(timer);}
   }
   try{const c=JSON.parse(localStorage.getItem("wx-cache")||"null");
     if(c&&c.key===url&&Date.now()-c.at<36*3600e3)return {data:c.data,stale:{at:c.at,why:last}};}catch(e){}
