@@ -147,7 +147,7 @@ footer{font-size:.78rem;color:var(--muted)}
   <main id="days" style="display:grid;gap:16px"></main>
 
   <footer>
-    気象庁モデル（MSM/GSM, Open-Meteo経由）の時間別予報から判定。日の出〜日の入りの時間帯のみ表示。
+    気象庁モデル（MSM/GSM, Open-Meteo経由）の時間別予報から判定。Open-Meteoが応答しないときはノルウェー気象局（api.met.no、ECMWFモデル）の予報で代わりに表示します。日の出〜日の入りの時間帯のみ表示。
     実効雲量＝低層雲を最重視し、中層雲を7割・上層雲（巻雲）を3割の重みで合成したもの。最終確認はSCWの雲量予報で。
   </footer>
 </div>
@@ -190,7 +190,12 @@ async function loadConfig(){
   try{const r=await fetch("config.json",{cache:"no-store"});if(r.ok)return{...DEFAULT_CONFIG,...await r.json()};}catch(e){}
   return DEFAULT_CONFIG;}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-/* 全地点を1回のリクエストで取得。混雑時(429/5xx)は待って再試行し、だめなら前回の取得分を使う */
+/* 全地点を1回のリクエストで取得。混雑時(429/5xx)は待って再試行する。
+   応答がない・取得できないときはノルウェー気象局（api.met.no）の予報に切り替え、それもだめなら前回の取得分を使う */
+async function fetchJSON(url,ms){
+  const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),ms);
+  try{const r=await fetch(url,{signal:ac.signal});return {r,j:r.ok?await r.json():null};}
+  finally{clearTimeout(timer);}}
 async function fetchAll(cfg){
   const L=cfg.locations;
   const q=new URLSearchParams({latitude:L.map(l=>l.lat).join(","),longitude:L.map(l=>l.lon).join(","),
@@ -200,20 +205,53 @@ async function fetchAll(cfg){
   const url="https://api.open-meteo.com/v1/forecast?"+q;
   let last="";
   for(const wait of [0,2000,5000,10000]){
-    if(wait){setMeta(`予報サーバーが${last==="タイムアウト"?"応答しません":"混雑中"}。${wait/1000}秒後に再試行します…`);await sleep(wait);}
-    /* 応答が来ないまま止まらないよう、10秒で打ち切って再試行する */
-    const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),10000);
-    try{const r=await fetch(url,{signal:ac.signal});
-      if(r.ok){const j=await r.json();const arr=Array.isArray(j)?j:[j];
+    if(wait){setMeta(`予報サーバーが混雑中。${wait/1000}秒後に再試行します…`);await sleep(wait);}
+    try{const {r,j}=await fetchJSON(url,10000);/* 応答が来ないまま止まらないよう10秒で打ち切る */
+      if(j){const arr=Array.isArray(j)?j:[j];
         try{localStorage.setItem("wx-cache",JSON.stringify({at:Date.now(),key:url,data:arr}));}catch(e){}
-        return {data:arr,stale:null};}
+        return {data:arr,stale:null,src:"jma"};}
       last=String(r.status);if(r.status<429||(r.status>429&&r.status<500))break;
-    }catch(e){last=e.name==="AbortError"?"タイムアウト":"通信エラー";}
-    finally{clearTimeout(timer);}
+    }catch(e){last=e.name==="AbortError"?"タイムアウト":"通信エラー";break;}/* 応答なしは再試行せず代替へ */
   }
+  setMeta("気象庁モデルの予報サーバーが応答しないため、代替の予報を取得しています…");
+  try{const arr=await Promise.all(L.map(async l=>{
+      const {r,j}=await fetchJSON(`https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=${l.lat.toFixed(4)}&lon=${l.lon.toFixed(4)}`,10000);
+      if(!j)throw new Error(String(r.status));return fromMetNo(j,l);}));
+    return {data:arr,stale:null,src:"metno",why:last};
+  }catch(e){}
   try{const c=JSON.parse(localStorage.getItem("wx-cache")||"null");
-    if(c&&c.key===url&&Date.now()-c.at<36*3600e3)return {data:c.data,stale:{at:c.at,why:last}};}catch(e){}
-  throw new Error(`予報を取得できませんでした（${last}）。予報サーバー（Open-Meteo）が混み合っています。数分おいて再読み込みしてください`);}
+    if(c&&c.key===url&&Date.now()-c.at<36*3600e3)return {data:c.data,stale:{at:c.at,why:last},src:"jma"};}catch(e){}
+  throw new Error(`予報を取得できませんでした（${last}）。予報サーバー（Open-Meteo・ノルウェー気象局）が応答しません。数分おいて再読み込みしてください`);}
+/* met.no の予報を Open-Meteo と同じ形（日本時間の1時間ごと）に変換する。
+   約2.5日目以降は6時間ごとの値なので、雲量・風は直線で補間し、降水量は6時間分を均等に割る */
+function fromMetNo(j,loc){
+  const H=36e5,pts=j.properties.timeseries.map(x=>({t:Date.parse(x.time),d:x.data.instant.details,
+    p1:x.data.next_1_hours?.details?.precipitation_amount,p6:x.data.next_6_hours?.details?.precipitation_amount}));
+  const local=ms=>new Date(ms+9*H).toISOString().slice(0,16);
+  const h={time:[],cloud_cover_low:[],cloud_cover_mid:[],cloud_cover_high:[],precipitation:[],wind_speed_10m:[]};
+  const keys=[["cloud_cover_low","cloud_area_fraction_low"],["cloud_cover_mid","cloud_area_fraction_medium"],
+    ["cloud_cover_high","cloud_area_fraction_high"],["wind_speed_10m","wind_speed"]];
+  let k=0;
+  for(let t=pts[0].t;t<=pts[pts.length-1].t;t+=H){
+    while(k<pts.length-2&&pts[k+1].t<=t)k++;
+    const a=pts[k],b=pts[k+1]||a,f=b.t>a.t?(t-a.t)/(b.t-a.t):0;
+    h.time.push(local(t));
+    keys.forEach(([o,m])=>{const va=a.d[m],vb=b.d[m];h[o].push(va==null?null:vb==null?va:Math.round((va+(vb-va)*f)*10)/10);});
+    let p=null;
+    if(a.t===t&&a.p1!=null)p=a.p1;
+    else{for(let i=k;i>=0&&pts[i].t>t-6*H;i--)if(pts[i].p6!=null&&pts[i].p1==null){p=Math.round(pts[i].p6/6*10)/10;break;}}
+    h.precipitation.push(p??0);}
+  const days=[...new Set(h.time.map(x=>x.slice(0,10)))];
+  const d={time:days,sunrise:[],sunset:[]};
+  days.forEach(day=>{const [rise,set]=sunTimes(day,loc.lat,loc.lon);d.sunrise.push(day+"T"+rise);d.sunset.push(day+"T"+set);});
+  return {hourly:h,daily:d};}
+/* 日の出・日の入り（日本時間 "HH:MM"）。太陽の上端が地平線に接する時刻を1分刻みで探す */
+function sunTimes(day,lat,lon){
+  const hm=m=>String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0");
+  let rise=null,set=null,prev=null;
+  for(let m=180;m<=1260;m++){const up=sunPos(jstMs(day,hm(m)),lat,lon).alt>-0.27;
+    if(prev===false&&up&&rise==null)rise=m;if(prev===true&&!up)set=m;prev=up;}
+  return [hm(rise??360),hm(set??1080)];}
 function setMeta(t){document.getElementById("meta").textContent=t;}
 function wdOf(day){return new Date(day+"T00:00:00Z").getUTCDay();}
 function summarize(data,weekdays){
@@ -230,7 +268,7 @@ function summarize(data,weekdays){
     v.window=v.best[0]!=null?`${rows[v.best[0]].hour}–${rows[v.best[0]].hour+v.best[1]}時`:"";
     out[day]={rows,...v,sun:[d.sunrise[i].slice(11,16),d.sunset[i].slice(11,16)]};});
   return out;}
-let TRAINS=null,CFG=null;
+let TRAINS=null,CFG=null,WX_SRC="jma";
 async function loadTrains(){try{const r=await fetch("trains.json",{cache:"no-store"});if(r.ok)return r.json();}catch(e){}return null;}
 function timeAt(t,st){const s=t.stops.find(x=>x.st===st);return s?(s.dep||s.arr):null;}
 function trainsAt(st){if(!TRAINS)return[];return TRAINS.trains.map(t=>({t,time:timeAt(t,st)})).filter(x=>x.time).sort((a,b)=>a.time.localeCompare(b.time));}
@@ -406,7 +444,7 @@ async function main(){
     `地点：${cfg.locations.map(l=>esc(l.name)+"（"+esc(l.note||"")+"）").join("、")}　／　休み：${cfg.weekdays.map(w=>WD[w]).join("・")}曜　／　<a href="${esc(cfg.scw_url)}" target="_blank" rel="noopener">SCWで雲量を確認</a>`;
   const daysEl=document.getElementById("days");
   try{
-    const {data,stale}=await fetchAll(cfg);
+    const {data,stale,src,why}=await fetchAll(cfg);WX_SRC=src;
     const results=cfg.locations.map((l,i)=>[l,summarize(data[i],cfg.weekdays)]);
     const days=[...new Set(results.flatMap(([,r])=>Object.keys(r)))].sort();
     if(!days.length)daysEl.innerHTML=`<div class="empty">予報範囲（約11日）に休日がありません。</div>`;
@@ -416,13 +454,15 @@ async function main(){
         results.filter(([,r])=>r[day]).map(([l,r])=>renderLoc(l,r[day])).join("")+`</section>`;}).join("");
     const now=stale?new Date(stale.at):new Date();
     const hm=`${now.getMonth()+1}/${now.getDate()} ${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
-    setMeta(stale?`${hm} 取得分を表示中（最新の取得に失敗：${stale.why}）`:`更新 ${hm}　気象庁モデル`);
+    setMeta(stale?`${hm} 取得分を表示中（最新の取得に失敗：${stale.why}）`:
+      src==="metno"?`更新 ${hm}　代替予報（ノルウェー気象局・ECMWFモデル）※気象庁モデルの予報サーバーが応答しないため（${why}）。3日目以降は6時間ごとの値から補間`:
+      `更新 ${hm}　気象庁モデル`);
   }catch(e){daysEl.innerHTML=`<div class="err">${esc(e.message)}。時刻表は上に表示しています。</div>`;
     document.getElementById("meta").textContent="取得失敗";}}
 function daysAhead(day){
   const t=new Date();const today=Date.UTC(t.getFullYear(),t.getMonth(),t.getDate());
   const n=Math.round((Date.parse(day+"T00:00:00Z")-today)/864e5);
-  const conf=n<=3?"信頼度 高（MSM）":n<=6?"信頼度 中":"信頼度 低・目安";
+  const conf=n<=3?(WX_SRC==="metno"?"信頼度 高":"信頼度 高（MSM）"):n<=6?"信頼度 中":"信頼度 低・目安";
   return (n===0?"今日":n===1?"明日":n+"日後")+"　"+conf;}
 main();
 </script>
