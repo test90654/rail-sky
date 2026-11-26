@@ -375,22 +375,22 @@ async function renderDiagram(hl){
     if(hr)g+=`<text x="${x(t)+3}" y="14" font-size="12" fill="var(--fg)">${t/60}時</text>`;
     else if(t%30===0)g+=`<text x="${x(t)+3}" y="14" font-size="10" fill="var(--muted)">${String(t%60)}</text>`;}
   S.forEach(st=>{g+=`<line x1="0" x2="${WID}" y1="${y(st.km)}" y2="${y(st.km)}" stroke="var(${watch.has(st.name)?"--accent":"--line"})" stroke-width="${watch.has(st.name)?1.2:.6}"${watch.has(st.name)?' stroke-opacity=".6"':""}/>`;});
-  const style={e501:["var(--accent)",2.8],ex:["var(--ex)",1.4],lc:["var(--lc)",1]};
-  const order={lc:0,ex:1,e501:2};
+  const style={kai:["var(--accent)",2],e501:["var(--accent)",2.8],ex:["var(--ex)",1.4],lc:["var(--lc)",1]};
+  const order={lc:0,ex:1,kai:2,e501:3};
   let lines="",hits="",labels="";
   [...D.trains].sort((a,b)=>order[a.kind]-order[b.kind]).forEach((t,i)=>{
     const pts=[];t.s.forEach(([si,a,d])=>{const yy=y(S[si].km);if(a!=null)pts.push([a,yy]);if(d!=null)pts.push([d,yy]);});
     if(pts.length<2||pts[pts.length-1][0]<W.from||pts[0][0]>W.to)return;
     const dpath="M"+pts.map(([t2,yy])=>`${x(t2).toFixed(1)},${yy.toFixed(1)}`).join("L");
     const [c,w]=style[t.kind];
-    lines+=`<path d="${dpath}" fill="none" stroke="${c}" stroke-width="${w}"${t.rinji?' stroke-dasharray="5 3"':""} stroke-linejoin="round"/>`;
+    lines+=`<path d="${dpath}" fill="none" stroke="${c}" stroke-width="${w}"${t.kind==="kai"?' stroke-dasharray="7 4"':t.rinji?' stroke-dasharray="5 3"':""} stroke-linejoin="round"/>`;
     hits+=`<path class="hit" d="${dpath}" data-no="${esc(t.no)}"><title>${esc(t.no)} ${esc(t.name||"")}</title></path>`;
     if(t.kind!=="lc"){const p=pts.find(([t2])=>t2>=W.from)||pts[0];const lx=Math.max(2,x(p[0])+3),ly=p[1]+(t.dir==="上り"?-4:12);
-      labels+=`<text x="${lx}" y="${ly}" font-size="${t.kind==="e501"?12:10}" font-weight="${t.kind==="e501"?700:400}" fill="${c}" paint-order="stroke" stroke="var(--panel)" stroke-width="3">${esc(t.no)}</text>`;}});
+      labels+=`<text x="${lx}" y="${ly}" font-size="${t.kind==="e501"||t.kind==="kai"?12:10}" font-weight="${t.kind==="e501"||t.kind==="kai"?700:400}" fill="${c}" paint-order="stroke" stroke="var(--panel)" stroke-width="3">${esc(t.no)}</text>`;}});
   const lab=S.map(st=>`<text x="58" y="${y(st.km)+4}" font-size="11" text-anchor="end" fill="var(${watch.has(st.name)?"--accent":"--fg"})" font-weight="${watch.has(st.name)?700:400}">${esc(st.name)}</text>`).join("");
   const btn=w=>`<button type="button" data-win="${w.id}" aria-selected="${w.id===W.id}">${esc(w.label)}</button>`;
   host.innerHTML=`<div class="dg-bar"><span class="tabs">${D.windows.map(btn).join("")}</span>
-      <span><i style="border-color:var(--accent)"></i>E501系</span><span><i style="border-color:var(--ex);border-top-width:2px"></i>特急</span><span><i style="border-color:var(--lc);border-top-width:1px"></i>普通（E531系など）</span><span><i style="border-color:var(--lc);border-top-style:dashed;border-top-width:2px"></i>臨時・運転日注意</span></div>
+      <span><i style="border-color:var(--accent)"></i>E501系</span><span><i style="border-color:var(--accent);border-top-style:dashed"></i>E501系 回送（一部推定）</span><span><i style="border-color:var(--ex);border-top-width:2px"></i>特急</span><span><i style="border-color:var(--lc);border-top-width:1px"></i>普通（E531系など）</span><span><i style="border-color:var(--lc);border-top-style:dashed;border-top-width:2px"></i>臨時・運転日注意</span></div>
     <div class="dg"><div class="dg-labels"><svg width="62" height="${H}" viewBox="0 0 62 ${H}" role="presentation">${lab}</svg></div>
       <div class="dg-scroll"><svg width="${WID}" height="${H}" viewBox="0 0 ${WID} ${H}" role="img" aria-label="水戸〜草野間のダイヤグラム ${esc(W.label)}"><defs><clipPath id="dgc"><rect x="0" y="0" width="${WID}" height="${H}"/></clipPath></defs><g clip-path="url(#dgc)">${g}${lines}${labels}${hits}</g></svg></div></div>
     <div class="dg-info" id="dg-info">線をタップすると列車の情報が出ます。</div>
@@ -398,7 +398,7 @@ async function renderDiagram(hl){
   host.querySelectorAll("[data-win]").forEach(b=>b.addEventListener("click",()=>{try{localStorage.setItem("dg-win",b.dataset.win);}catch(_){}renderDiagram(hl);}));
   host.querySelector(".dg-scroll svg").addEventListener("click",e=>{const p=e.target.closest(".hit");if(!p)return;const t=D.trains.find(x=>x.no===p.dataset.no);if(!t)return;
     const first=t.s[0],last=t.s[t.s.length-1];const at=t.s.find(([si])=>S[si].name===hl)||t.s.find(([si])=>watch.has(S[si].name));
-    document.getElementById("dg-info").innerHTML=`<b>${esc(t.no)}</b> ${esc(t.name||(t.kind==="e501"?"普通（E501系）":"普通"))}　${esc(S[first[0]].name)} ${hm(first[2]??first[1])} → ${esc(S[last[0]].name)} ${hm(last[1]??last[2])}${at?`　／ ${esc(S[at[0]].name)} ${hm(at[2]??at[1])}`:""}${t.rinji?"　（臨時・運転日注意）":""}`;});
+    document.getElementById("dg-info").innerHTML=`<b>${esc(t.no)}</b> ${esc(t.name||(t.kind==="e501"?"普通（E501系）":"普通"))}　${esc(S[first[0]].name)} ${hm(first[2]??first[1])} → ${esc(S[last[0]].name)} ${hm(last[1]??last[2])}${at?`　／ ${esc(S[at[0]].name)} ${hm(at[2]??at[1])}`:""}${t.rinji?"　（臨時・運転日注意）":""}${t.note?`<br><span class="note">${esc(t.note)}</span>`:""}`;});
 }
 function renderTimetable(){
   const el=document.getElementById("tt");if(!TRAINS){el.hidden=true;return;}
